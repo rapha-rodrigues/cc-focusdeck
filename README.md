@@ -4,7 +4,7 @@
 
 **A deck for Claude Code: a Focus band with the task's progress, model and effort controls, terminal themes, and a status line editor.**
 
-cc-focusdeck adds a pane to [Claude Code](https://claude.com/claude-code) and a band above the prompt. It started as the part of [cc-esol](https://github.com/rapha-rodrigues/cc-esol) that was not the English coach; the two install apart, and either works without the other.
+cc-focusdeck adds a pane to [Claude Code](https://claude.com/claude-code) and a band above the prompt.
 
 Press **Model** under the prompt, or type `/focusdeck` (also `/focusdeck settings`, `/focusdeck themes`, `/focusdeck focus`, `/focusdeck statusline`, `/focusdeck editor`). Two tabs: **Model** and **Settings**. **Tab** moves, **Enter** selects, **Esc** closes.
 
@@ -77,8 +77,6 @@ Run `/reload-plugins` or start a new session, then press **Model** or type `/foc
 ```
 claude plugin marketplace update focusdeck && claude plugin update cc-focusdeck@focusdeck
 ```
-
-**Coming from cc-esol 1.x:** settings kept there do not carry over. Before upgrading cc-esol, pick **Claude Code default** in its Themes page and settle any status line Uninstall or Put it back; then set Focus, the theme and the status line again here.
 
 ## Troubleshooting
 

@@ -5,7 +5,8 @@
 // where the session has them; every tool call joins a feed of Claude's own
 // one-line descriptions, and a row of it opens on what the call ran and
 // printed. Costs, while on: the tool in the tool list, one line beside each
-// prompt typed, and the tool's calls; off, nothing.
+// prompt typed (a second while a task with steps is under way), and the
+// tool's calls; off, nothing.
 
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On, PromptSubmitInput, RenderChildren, RenderInput, Timer } from 'claude-code'
@@ -15,6 +16,7 @@ import { glyph, iconSetNow } from '../icons'
 import {
   actionOf,
   bandColors,
+  bandStateLine,
   barRuns,
   callsText,
   canPost,
@@ -28,10 +30,12 @@ import {
   FOCUS_TOOL_DESCRIPTION,
   FOCUS_TOOL_NAME,
   FOCUS_TOOL_SCHEMA,
+  hiddenLines,
   isApprovedPlan,
   isWaiting,
   outputOf,
   parsePlanSteps,
+  pausedAt,
   progressOf,
   progressPost,
   progressReply,
@@ -165,13 +169,14 @@ async function landingTask($: EngineInterface) {
   else if (isWaiting(current)) await continueTask($)
 }
 
-// The steps replaced, their clocks stamped against the ones before, the
-// title when given, the source noted. A source that may not post (the band's
+// The steps replaced, their clocks stamped against the ones before (with the
+// task's paused time so far, which the step clocks leave out), the title
+// when given, the source noted. A source that may not post (the band's
 // own tool owns the task) leaves it as it is.
 async function replaceSteps($: EngineInterface, source: StepSource, make: (prev: FocusStep[]) => FocusStep[], title?: string) {
   const at = await $.clock.now()
   await update($, task, t =>
-    t === null || !canPost(source, t.source) ? t : { ...t, ...(title === undefined ? {} : { title }), source, steps: stampSteps(t.steps, make(t.steps), at, t.startedAt) },
+    t === null || !canPost(source, t.source) ? t : { ...t, ...(title === undefined ? {} : { title }), source, steps: stampSteps(t.steps, make(t.steps), at, t.startedAt, pausedAt(t, at)) },
   )
 }
 
@@ -183,8 +188,10 @@ async function mayPost($: EngineInterface, source: StepSource): Promise<boolean>
 }
 
 // Each prompt typed continues the waiting task or opens a new one, and
-// carries the one line that points Claude at focus_progress. From the
-// prompt.submit hook in register.tsx.
+// carries the one line that points Claude at focus_progress; with a task
+// continued that has steps, a second line says where the band stands, which
+// a compaction's summary does not. From the prompt.submit hook in
+// register.tsx.
 export async function focusPromptSubmit($: EngineInterface, e: PromptSubmitInput): Promise<PromptSubmitInput> {
   const typed = e.text.trim()
   if (e.origin.kind !== 'composer' || typed === '' || typed.startsWith('/')) return e
@@ -193,7 +200,8 @@ export async function focusPromptSubmit($: EngineInterface, e: PromptSubmitInput
   const underway = await read($, task)
   if (underway !== null && underway.doneAt === null && isWaiting(underway)) await continueTask($)
   else await openTask($, promptTitle)
-  return { ...e, context: [...(e.context ?? []), FOCUS_MARKER] }
+  const state = bandStateLine(await read($, task))
+  return { ...e, context: [...(e.context ?? []), FOCUS_MARKER, ...(state === null ? [] : [state])] }
 }
 
 // The turn's end: waiting when steps are still pending (the clock pauses),
@@ -361,7 +369,9 @@ async function drawBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) {
   const callCount = callsText(t)
   const shown = stepsInView(t, STEP_ROWS)
   const runningRow = shown.findIndex(step => step.status === 'in_progress')
-  const finished = t.steps.filter(s => s.status === 'completed').length
+  // The steps out of the window, said by side: an arrow line over the list
+  // for the earlier ones, the brain line under it for the ones to come.
+  const hidden = hiddenLines(t, STEP_ROWS)
 
   // One row a step: its mark and number in the gutter, then a strip tinted
   // by state with the dot, the title, Working on the running one (Paused
@@ -369,7 +379,7 @@ async function drawBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) {
   const stepRow = (step: FocusStep, i: number) => {
     const running = step.status === 'in_progress'
     const number = String(t.steps.indexOf(step) + 1).padStart(2)
-    const time = stepTime(step, clock)
+    const time = stepTime(step, clock, pausedAt(t, clock))
     return (
       <Box key={`step-${step.id}`} flexDirection="column">
         <Box gap={1}>
@@ -413,8 +423,9 @@ async function drawBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) {
         <Text dimColor>{stepCaption(t)}</Text>
       )}
       {t.steps.length === 0 && feedRows(0, FEED_ROWS)}
+      {hidden.above !== '' && <Text dimColor>{`↑${pad} ${hidden.above}`}</Text>}
       {shown.map(stepRow)}
-      {t.steps.length > shown.length && <Text dimColor>{`${brain} +${t.steps.length - shown.length} more · ${finished} done`}</Text>}
+      {hidden.below !== '' && <Text dimColor>{`${brain} ${hidden.below}`}</Text>}
       {t.steps.length > 0 && runningRow === -1 && feedRows(5, FEED_ROWS_UNDER_STEP)}
     </Box>
   )

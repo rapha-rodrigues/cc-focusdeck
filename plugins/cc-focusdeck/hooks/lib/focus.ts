@@ -46,7 +46,8 @@ export const callsText = (t: FocusTask): string => {
 // tool call: an update costs a few output tokens and no request of its own.
 // The rules live in the description (in the tool list while Focus is on,
 // behind ToolSearch while off); each prompt typed while on carries one line
-// pointing at them. Beside the prompt, not in the system prompt: Claude
+// pointing at them, and a second with the band's state while a task with
+// steps is under way. Beside the prompt, not in the system prompt: Claude
 // Code's built-in guard keeps a user's plugin out of the system prompt on a
 // Team or Enterprise login, and a line beside the prompt reaches the model
 // everywhere. The todo tools, the task tools and an approved plan still
@@ -76,6 +77,28 @@ export const FOCUS_TOOL_SCHEMA = {
 }
 
 export const FOCUS_MARKER = `Focus band is on: for a task of more than two tool calls, keep it updated with ${FOCUS_TOOL} as its description says.`
+
+// A second line beside the prompt while a task with steps is under way:
+// where the band stands and what to send. A compaction's summary does not
+// mention the band, and without this line the model never moves it again.
+// One line, the title and the step's text flattened and cut. Only for steps
+// in order (the done ones, then the one running or next, then the pending
+// ones), which is what `current` moves: on a list done out of order, as the
+// todo and task tools allow, a number sent would undo a done step, so no line.
+const flat =(text: string, max: number): string => {
+  const line = text.replace(/\s+/g, ' ').replace(/"/g, "'").trim()
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line
+}
+export const bandStateLine = (t: FocusTask | null): string | null => {
+  if (t === null || t.doneAt !== null || t.steps.length === 0) return null
+  const total = t.steps.length
+  const running = t.steps.findIndex(s => s.status === 'in_progress')
+  const at = running >= 0 ? running : t.steps.findIndex(s => s.status !== 'completed')
+  const inOrder = at < 0 || (t.steps.slice(0, at).every(s => s.status === 'completed') && t.steps.slice(at + 1).every(s => s.status === 'pending'))
+  if (!inOrder) return null
+  const where = at < 0 ? `all ${total} steps done` : `step ${at + 1} of ${total} ${running >= 0 ? 'running' : 'next'} (${flat(t.steps[at]!.text, MAX_STEP_TEXT)})`
+  return `Focus band under way: "${flat(t.title, 60)}", ${where}; send current as steps start, or done: true if the work is already finished, or new steps and a title if this prompt is a new task.`
+}
 
 // A focus_progress call's input, checked: the steps trimmed and bounded
 // (a string each, or an object with a text, as some models send them).
@@ -242,13 +265,32 @@ export const barRuns = (theme: FocusTheme, color: string, width: number, percent
 
 // The steps the band shows: up to `room` of them, the running one kept a
 // couple of rows from the top so what comes next is in view.
-export const stepsInView = (t: FocusTask, room = 6): FocusStep[] => {
+const viewStart = (t: FocusTask, room: number): number => {
   const running = t.steps.findIndex(s => s.status === 'in_progress')
   const lastStart = Math.max(0, t.steps.length - room)
   const anchor = running < 0 ? 0 : running - 2
-  const first = Math.max(0, Math.min(anchor, lastStart))
-  const last = first + room
-  return t.steps.slice(first, last)
+  return Math.max(0, Math.min(anchor, lastStart))
+}
+export const stepsInView = (t: FocusTask, room = 6): FocusStep[] => {
+  const first = viewStart(t, room)
+  return t.steps.slice(first, first + room)
+}
+
+// The steps the window leaves out, counted by side: the ones before its
+// first row and the ones after its last, so the band says which.
+export const stepsHidden = (t: FocusTask, room = 6): { above: number; below: number } => {
+  const above = viewStart(t, room)
+  return { above, below: Math.max(0, t.steps.length - above - room) }
+}
+
+// The words that stand for the hidden steps: a line over the list for the
+// earlier ones, one under it for the ones to come. The done count rides on
+// the line under, or on the one over when nothing is hidden below. Empty
+// where nothing is hidden; the page adds each line's mark.
+export const hiddenLines = (t: FocusTask, room = 6): { above: string; below: string } => {
+  const { above, below } = stepsHidden(t, room)
+  const done = ` · ${doneCount(t)} done`
+  return { above: above === 0 ? '' : `${above} earlier${below === 0 ? done : ''}`, below: below === 0 ? '' : `+${below} more${done}` }
 }
 
 // Claude's todo list as steps: the active form while a todo runs.
@@ -262,34 +304,41 @@ export const stepsFromTodos = (todos: readonly { content: string; status: string
 // Step clocks: a step entering in_progress is stamped; one completing with
 // no start takes the latest finish before it, or the task's start, like a
 // relay. Earlier stamps are kept by id, else by text; a pending step has none.
-export const stampSteps = (prev: readonly FocusStep[], next: readonly FocusStep[], now: number, taskStart: number): FocusStep[] => {
-  const lastDone = Math.max(taskStart, ...prev.flatMap(s => (s.doneAt === undefined ? [] : [s.doneAt])))
+// Each stamp carries `paused`, the task's paused time at that moment
+// (pausedAt), which stepTime takes back out. A stamp kept from before these
+// were carried has an unknown one: it takes the paused time now, so the step
+// keeps its wall clock so far and only the waits to come are left out.
+export const stampSteps = (prev: readonly FocusStep[], next: readonly FocusStep[], now: number, taskStart: number, paused = 0): FocusStep[] => {
+  const relay = prev.reduce((last, s) => (s.doneAt !== undefined && s.doneAt >= last.at ? { at: s.doneAt, paused: s.pausedAtDone ?? paused } : last), { at: taskStart, paused: 0 })
   return next.map(step => {
     const before = prev.find(s => s.id === step.id) ?? prev.find(s => s.text === step.text)
-    let startedAt = before?.startedAt
-    let doneAt = before?.doneAt
+    let start = before?.startedAt === undefined ? undefined : { startedAt: before.startedAt, pausedAtStart: before.pausedAtStart ?? paused }
+    let end = before?.doneAt === undefined ? undefined : { doneAt: before.doneAt, pausedAtDone: before.pausedAtDone ?? paused }
     if (step.status === 'in_progress') {
-      startedAt ??= now
-      doneAt = undefined
+      start ??= { startedAt: now, pausedAtStart: paused }
+      end = undefined
     } else if (step.status === 'completed') {
-      startedAt ??= lastDone
-      doneAt ??= now
+      start ??= { startedAt: relay.at, pausedAtStart: relay.paused }
+      end ??= { doneAt: now, pausedAtDone: paused }
     } else {
-      startedAt = undefined
-      doneAt = undefined
+      start = undefined
+      end = undefined
     }
-    const { startedAt: _s, doneAt: _d, ...bare } = step
-    return { ...bare, ...(startedAt === undefined ? {} : { startedAt }), ...(doneAt === undefined ? {} : { doneAt }) }
+    const { startedAt: _s, doneAt: _d, pausedAtStart: _ps, pausedAtDone: _pd, ...bare } = step
+    return { ...bare, ...start, ...end }
   })
 }
 
-// What a step's row shows at the right: its duration once done, the time so far while running.
-export const stepTime = (step: FocusStep, now: number): string =>
-  step.status === 'completed' && step.startedAt !== undefined && step.doneAt !== undefined
-    ? clockText(step.doneAt - step.startedAt)
-    : step.status === 'in_progress' && step.startedAt !== undefined
-      ? clockText(now - step.startedAt)
-      : ''
+// What a step's row shows at the right: its duration once done, the time so
+// far while running; the task's paused time since the step started left out,
+// like the task clock. `paused` is the task's paused time now (pausedAt). A
+// step with no paused stamp reads by its wall clock, as it did before.
+export const stepTime = (step: FocusStep, now: number, paused = 0): string => {
+  if (step.startedAt === undefined) return ''
+  const from = step.pausedAtStart ?? paused
+  if (step.status === 'completed' && step.doneAt !== undefined) return clockText(step.doneAt - step.startedAt - Math.max(0, (step.pausedAtDone ?? from) - from))
+  return step.status === 'in_progress' ? clockText(now - step.startedAt - Math.max(0, paused - from)) : ''
+}
 
 // A row's dot by state: green done, the Focus color running, gray pending.
 // Only the running row is tinted, a shade of the Focus color over black (or
@@ -305,6 +354,10 @@ export const stepTint = (status: StepStatus, bar: string, isLightTheme: boolean)
 export const taskElapsed = (t: FocusTask, now: number): number => (t.doneAt ?? t.waitingAt ?? now) - t.startedAt - (t.pausedMs ?? 0)
 
 export const isWaiting = (t: FocusTask): boolean => t.waitingAt !== null && t.waitingAt !== undefined
+
+// The task's paused time at `now`: the waits already over, plus the one
+// under way. What the step clocks are stamped with and read against.
+export const pausedAt = (t: FocusTask, now: number): number => (t.pausedMs ?? 0) + (isWaiting(t) ? Math.max(0, now - t.waitingAt!) : 0)
 
 // A plan approved for this conversation: the main loop's own call, answered,
 // with a plan in it, not a subagent's and not one still waiting on a leader.

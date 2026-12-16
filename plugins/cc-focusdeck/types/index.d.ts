@@ -10,8 +10,10 @@ export type FocusColors = { bar: string; text: string; border: string }
 
 export type StepStatus = 'pending' | 'in_progress' | 'completed'
 
-// A step's clock: stamped when it starts running and when it is done.
-export type FocusStep = { id: string; text: string; status: StepStatus; startedAt?: number; doneAt?: number }
+// A step's clock: stamped when it starts running and when it is done, each
+// time with the task's paused time so far, so the waits between turns stay
+// out of it.
+export type FocusStep = { id: string; text: string; status: StepStatus; startedAt?: number; doneAt?: number; pausedAtStart?: number; pausedAtDone?: number }
 
 // The icon glyphs the panel draws with: Nerd Font, Unicode, or Auto (Nerd
 // Font when the status line config uses powerline).

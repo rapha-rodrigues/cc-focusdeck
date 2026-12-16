@@ -1,16 +1,21 @@
-import { describe, expect, test } from 'claude-code/testing'
+import { describe, expect, mock, test } from 'claude-code/testing'
+import type { On } from 'claude-code'
 
 import {
   actionOf,
   bandColors,
+  bandStateLine,
   barRuns,
   clockText,
+  hiddenLines,
   isApprovedPlan,
   parsePlanSteps,
+  pausedAt,
   progressOf,
   stampSteps,
   stepCaption,
   stepsFromTodos,
+  stepsHidden,
   stepsInView,
   stepTime,
   stepTint,
@@ -80,6 +85,30 @@ describe('focus arithmetic', () => {
     expect(stepsInView(tail).map(s => s.id)).toEqual(['s3', 's4', 's5', 's6', 's7', 's8'])
   })
 
+  test('the steps out of the window are counted by side, and each side has its own line', () => {
+    const done = (n: number) => Array<StepStatus>(n).fill('completed')
+    const todo = (n: number) => Array<StepStatus>(n).fill('pending')
+    // Seven steps, the fifth running: steps 2 to 7 are shown and step 1 is
+    // hidden above, so nothing may read as a step after the seventh.
+    const fifth = taskOf(...done(4), 'in_progress', ...todo(2))
+    expect(stepsInView(fifth).map(s => s.id)).toEqual(['s1', 's2', 's3', 's4', 's5', 's6'])
+    expect(stepsHidden(fifth)).toEqual({ above: 1, below: 0 })
+    expect(hiddenLines(fifth)).toEqual({ above: '1 earlier · 4 done', below: '' })
+    // Hidden only below: the window starts at the first step.
+    const second = taskOf('completed', 'in_progress', ...todo(7))
+    expect(stepsHidden(second)).toEqual({ above: 0, below: 3 })
+    expect(hiddenLines(second)).toEqual({ above: '', below: '+3 more · 1 done' })
+    // On both sides the done count is said once, on the line under the list.
+    const middle = taskOf(...done(5), 'in_progress', ...todo(4))
+    expect(stepsHidden(middle)).toEqual({ above: 3, below: 1 })
+    expect(hiddenLines(middle)).toEqual({ above: '3 earlier', below: '+1 more · 5 done' })
+    // Nothing hidden: no line. The counts follow the room given.
+    expect(stepsHidden(taskOf('in_progress', 'pending'))).toEqual({ above: 0, below: 0 })
+    expect(hiddenLines(taskOf('in_progress', 'pending'))).toEqual({ above: '', below: '' })
+    expect(stepsHidden(middle, 4)).toEqual({ above: 3, below: 3 })
+    for (const t of [fifth, second, middle]) expect(stepsHidden(t).above + stepsInView(t).length + stepsHidden(t).below).toBe(t.steps.length)
+  })
+
   test('todos become steps, the active form while one runs; a clock reads in seconds and minutes', () => {
     const steps = stepsFromTodos([
       { content: 'Plan', status: 'completed', activeForm: 'Planning' },
@@ -124,6 +153,49 @@ describe('focus arithmetic', () => {
     expect(stepTint('in_progress', '#f472b6', true)).not.toBe(stepTint('in_progress', '#f472b6', false))
     expect(stepTint('completed', '#f472b6', false)).toBeUndefined()
     expect(stepTint('pending', '#f472b6', true)).toBeUndefined()
+  })
+
+  test('step clocks leave the waits between turns out, like the task clock', () => {
+    const a = { id: 'a', text: 'A', status: 'in_progress' as const }
+    const b = { id: 'b', text: 'B', status: 'pending' as const }
+    const c = { id: 'c', text: 'C', status: 'pending' as const }
+    const task = (more: Partial<FocusTask>): FocusTask => ({ title: 'x', startedAt: 0, doneAt: null, steps: [], waitingAt: null, pausedMs: 0, ...more })
+    expect(pausedAt(task({ pausedMs: 4_000 }), 30_000)).toBe(4_000)
+    expect(pausedAt(task({ pausedMs: 4_000, waitingAt: 20_000 }), 30_000)).toBe(14_000)
+    // The step starts at 10s; the turn ends at 20s and waits ten minutes.
+    const started = stampSteps([], [a, b, c], 10_000, 0, 0)
+    expect(started[0]).toMatchObject({ startedAt: 10_000, pausedAtStart: 0 })
+    // Shown while paused, it stays at what it had worked when the turn
+    // ended, whatever the clock reads.
+    const waiting = task({ waitingAt: 20_000 })
+    expect(stepTime(started[0]!, 20_000, pausedAt(waiting, 20_000))).toBe('10s')
+    expect(stepTime(started[0]!, 400_000, pausedAt(waiting, 400_000))).toBe('10s')
+    // The next prompt continues at 620s: the ten minutes are paused time.
+    const going = task({ pausedMs: 600_000 })
+    expect(stepTime(started[0]!, 630_000, pausedAt(going, 630_000))).toBe('20s')
+    // It completes at 650s, 40s of work in all, and the next one starts.
+    const second = stampSteps(started, [{ ...a, status: 'completed' }, { ...b, status: 'in_progress' }, c], 650_000, 0, pausedAt(going, 650_000))
+    expect(second[0]).toMatchObject({ startedAt: 10_000, doneAt: 650_000, pausedAtStart: 0, pausedAtDone: 600_000 })
+    expect(stepTime(second[0]!, 999_000, 900_000)).toBe('40s')
+    // A step started after a wait does not pay for it, only for the later ones.
+    expect(second[1]).toMatchObject({ startedAt: 650_000, pausedAtStart: 600_000 })
+    expect(stepTime(second[1]!, 655_000, 600_000)).toBe('5s')
+    // Another five minutes of waiting, then both are done at 970s: the one
+    // that ran and the one relayed from the finish before it show 20s each.
+    const third = stampSteps(second, [a, b, c].map(s => ({ ...s, status: 'completed' as const })), 970_000, 0, 900_000)
+    expect(third[1]).toMatchObject({ startedAt: 650_000, doneAt: 970_000, pausedAtStart: 600_000, pausedAtDone: 900_000 })
+    expect(third[2]).toMatchObject({ startedAt: 650_000, doneAt: 970_000, pausedAtStart: 600_000, pausedAtDone: 900_000 })
+    expect(third.map(s => stepTime(s, 999_000, 900_000))).toEqual(['40s', '20s', '20s'])
+    // Stamps kept from before the paused ones were carried: the step reads by
+    // its wall clock, and from its next stamp on only later waits are left out.
+    const old = { id: 'o', text: 'O', status: 'in_progress' as const, startedAt: 610_000 }
+    expect(stepTime(old, 620_000, 600_000)).toBe('10s')
+    const oldDone = stampSteps([old], [{ id: 'o', text: 'O', status: 'completed' }], 630_000, 0, 600_000)
+    expect(oldDone.map(s => stepTime(s, 999_000, 900_000))).toEqual(['20s'])
+    const relayed = stampSteps([{ ...old, status: 'completed', doneAt: 620_000 }], [{ id: 'o', text: 'O', status: 'completed' }, { id: 'n', text: 'N', status: 'completed' }], 635_000, 0, 600_000)
+    expect(relayed.map(s => stepTime(s, 999_000, 900_000))).toEqual(['10s', '15s'])
+    // A step put back to pending loses its stamps, the paused ones too.
+    expect(stampSteps(third, [{ ...c, status: 'pending' }], 980_000, 0, 900_000)[0]).toEqual({ id: 'c', text: 'C', status: 'pending' })
   })
 
   test('a plan approved in plan mode is read by its structure, and only when it is this conversation\'s own', () => {
@@ -263,5 +335,119 @@ describe('focus progress', () => {
     expect(feedInView(slow, 2).map(a => a.id)).toEqual([1, 6])
     expect(feedInView(slow, 4).map(a => a.id)).toEqual([1, 4, 5, 6])
     expect(feedInView([call(7), call(8), call(9)], 2).map(a => a.id)).toEqual([8, 9])
+  })
+})
+
+// The least an engine beneath needs for a prompt to go through with Focus
+// kept on: the first prompt of a session brings the kept settings back.
+const focusKeptOn = (on: On) => {
+  mock.store(on, { focusOn: true })
+  on('ui.render', ($, e) => $.ui.resolve(e).Text({ children: 'engine' }))
+  on('ui.open', () => ({ value: { isPlaced: true as const } }))
+  on('ui.close', () => ({ value: undefined }))
+  on('ui.invalidate', () => ({ value: undefined }))
+  on('env.get', () => ({ value: '/home/me' }))
+  on('fs.exists', () => ({ value: false }))
+  on('session.model', () => ({ value: 'claude-sonnet-5-5' }))
+  on('session.cwd', () => ({ value: '/home/me/p' }))
+  on('prompt.submit', (_, e) => ({ text: e.text, context: e.context }))
+  on('turn.complete', (_, e) => ({ text: (e as { text?: string }).text ?? '' }))
+}
+
+describe('the band across turns', () => {
+  const SEVEN = ['Read the code', 'Fix the clock', 'Fix the window', 'Add the tests', 'Write the notes', 'Run the suite', 'Report']
+  const STATE = (title: string) =>
+    `Focus band under way: "${title}", step 5 of 7 running (Write the notes); send current as steps start, or done: true if the work is already finished, or new steps and a title if this prompt is a new task.`
+
+  test('the state line: one line, only for a task under way that has steps', () => {
+    const steps = SEVEN.map((text, i) => ({ id: `s${i}`, text, status: (i < 4 ? 'completed' : i === 4 ? 'in_progress' : 'pending') as StepStatus }))
+    const t: FocusTask = { title: 'Ship the "report"\nnow', startedAt: 0, doneAt: null, steps, waitingAt: 9, pausedMs: 0 }
+    const line = bandStateLine(t)
+    expect(line).toBe(STATE("Ship the 'report' now"))
+    // Waiting or not, it reads the same; with no step running it names the next one.
+    expect(bandStateLine({ ...t, waitingAt: null })).toBe(line)
+    expect(bandStateLine({ ...t, steps: steps.map(s => (s.status === 'in_progress' ? { ...s, status: 'pending' as const } : s)) })).toContain('step 5 of 7 next (Write the notes)')
+    // A list done out of order (a todo list, an approved plan with a box
+    // checked) gets no line: a number sent as current would undo a done step.
+    const outOfOrder = (...statuses: StepStatus[]) => bandStateLine({ ...t, steps: statuses.map((status, i) => ({ id: `o${i}`, text: `o${i}`, status })) })
+    expect(outOfOrder('pending', 'completed', 'pending')).toBeNull()
+    expect(outOfOrder('completed', 'pending', 'in_progress', 'pending')).toBeNull()
+    expect(outOfOrder('completed', 'in_progress', 'pending', 'completed')).toBeNull()
+    expect(outOfOrder('completed', 'completed')).toContain('all 2 steps done')
+    // No task, a finished one, or one with no steps: no line.
+    expect(bandStateLine(null)).toBeNull()
+    expect(bandStateLine({ ...t, doneAt: 10 })).toBeNull()
+    expect(bandStateLine({ ...t, steps: [] })).toBeNull()
+    // Long texts are cut: the line stays one short line.
+    const long = bandStateLine({ ...t, title: 'x'.repeat(200), steps: [{ id: 'a', text: `${'y'.repeat(150)}\nz`, status: 'in_progress' }] })!
+    expect(long).not.toContain('\n')
+    expect(long.length).toBeLessThan(340)
+  })
+
+  test('a prompt typed while a task with steps waits carries its state; with no task, only the line about focus_progress', async ($, on) => {
+    focusKeptOn(on)
+    mock.clock(on)
+    const submit = async (text: string) => (await $.prompt.submit({ text, wait: false, origin: { kind: 'composer' } })).context ?? []
+    const progress = (input: Record<string, unknown>) => $.tool.call({ tool: FOCUS_TOOL, ...input } as never)
+    // No task: the marker alone. The task this prompt opens has no steps yet.
+    expect(await submit('Fix the three band issues')).toEqual([FOCUS_MARKER])
+    await progress({ steps: SEVEN, current: 5 })
+    // The turn ends with steps pending: the task waits.
+    await $.turn.complete({ answer: '', reason: 'answer', text: 'so far' } as never)
+    expect(await submit('continue')).toEqual([FOCUS_MARKER, STATE('Fix the three band issues')])
+    // A slash command carries nothing; a task that finished leaves no state to say.
+    expect(await submit('/clear')).toEqual([])
+    await progress({ done: true })
+    await $.turn.complete({ answer: '', reason: 'answer', text: 'done' } as never)
+    expect(await submit('Another thing')).toEqual([FOCUS_MARKER])
+  })
+
+  test('on the band: a step that spans turns shows its work, not the wait, and a step hidden above is said above', async ($, on) => {
+    focusKeptOn(on)
+    const clock = mock.clock(on)
+    const submit = (text: string) => $.prompt.submit({ text, wait: false, origin: { kind: 'composer' } })
+    const progress = (input: Record<string, unknown>) => $.tool.call({ tool: FOCUS_TOOL, ...input } as never)
+    await submit('Fix the three band issues')
+    const band = await $.ui.mount({
+      plugin: 'cc-focusdeck',
+      surface: 'terminal',
+      component: 'AbovePrompt' as const,
+      props: { hasSurvey: false, isWorking: false, maxRows: 20, bodyColumns: 80, scroll: { offset: 0, bodyRows: 20 }, view: {} },
+    })
+    await clock.advance(2_000)
+    await progress({ steps: SEVEN, current: 5 })
+    // Steps 2 to 7 are in view: the one out of it is above, and nothing is below.
+    // The row a text is drawn on, counting the band's texts from the top.
+    const rowOf = async (text: RegExp) => (await band.findAll({ type: 'Text' })).findIndex(el => text.test(el.text))
+    expect(await band.find({ text: /^↑\s+1 earlier · 4 done$/ })).toBeDefined()
+    expect(await rowOf(/1 earlier/)).toBeGreaterThan(-1)
+    expect(await rowOf(/1 earlier/)).toBeLessThan(await rowOf(/Fix the clock/))
+    expect(await band.find({ text: /more/ })).toBeUndefined()
+    expect(await band.find({ text: /Read the code/ })).toBeUndefined()
+    expect(await band.find({ text: /Report/ })).toBeDefined()
+    // Five seconds of work, the turn ends, ten minutes pass, the next prompt
+    // continues and works three seconds more: the step shows eight seconds,
+    // and the task, two seconds older, ten.
+    await clock.advance(5_000)
+    await $.turn.complete({ answer: '', reason: 'answer', text: 'so far' } as never)
+    expect(await band.find({ text: /^Paused$/ })).toBeDefined()
+    expect(await band.find({ text: /^5s$/ })).toBeDefined()
+    await clock.advance(600_000)
+    await submit('continue')
+    await clock.advance(3_000)
+    expect(await band.find({ text: /^Working$/ })).toBeDefined()
+    expect(await band.find({ text: /^8s$/ })).toBeDefined()
+    expect(await band.find({ text: /^10s$/ })).toBeDefined()
+    expect(await band.find({ text: /\dm \d+s/ })).toBeUndefined()
+    // Done after the wait: its row keeps the eight seconds.
+    await progress({ current: 6 })
+    await clock.advance(60_000)
+    expect(await band.find({ text: /^8s$/ })).toBeDefined()
+    expect(await band.find({ text: /^1m 0s$/ })).toBeDefined()
+    // A longer plan on its second step: the hidden ones are below, said under the last row.
+    await progress({ steps: [...SEVEN, 'Tag it', 'Announce it'], current: 2 })
+    expect(await band.find({ text: /earlier/ })).toBeUndefined()
+    expect(await band.find({ text: /\+3 more · 1 done$/ })).toBeDefined()
+    expect(await rowOf(/\+3 more/)).toBeGreaterThan(await rowOf(/Run the suite/))
   })
 })

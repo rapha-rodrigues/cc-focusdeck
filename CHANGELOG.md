@@ -5,6 +5,20 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Focus.** A prompt typed while a task with steps is under way carries one more line with the
+  band's state (the title, the step running, what to send), so Claude picks the band up again after
+  a context compaction or a long pause.
+
+### Fixed
+
+- **Focus.** A step's clock leaves out the time the task waited between turns, like the task clock:
+  a step that spanned several turns showed the waits as work.
+- **Focus.** Steps out of the band's window are said by side: `↑ N earlier` over the list and
+  `+N more` under it. The single line under the list read as steps to come even when the hidden
+  ones were above.
+
 ## [1.0.0] - 2026-10-26
 
 cc-focusdeck is the part of [cc-esol](https://github.com/rapha-rodrigues/cc-esol) 1.0.2 that was not

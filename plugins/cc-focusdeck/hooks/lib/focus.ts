@@ -44,6 +44,10 @@ export const callsText = (t: FocusTask): string => {
 // The band's own tool. Claude posts its plan as short steps, then only the
 // number of the step it starts, in the same message as that step's first
 // tool call: an update costs a few output tokens and no request of its own.
+// The steps are a sequence, every one before the current done, so work left
+// running in the background is planned as two steps, the launch and the
+// check of its result: one step for both would hold the band, and its
+// percent, until the background work ended.
 // The rules live in the description (in the tool list while Focus is on,
 // behind ToolSearch while off); each prompt typed while on carries one line
 // pointing at them, and a second with the band's state while a task with
@@ -62,6 +66,7 @@ export const FOCUS_TOOL_DESCRIPTION = [
   'Use it for a task that will take more than two tool calls; a shorter one needs no plan.',
   'First call, before the task\'s first tool call (or right after a plan is approved): steps, your plan in order as short steps of a few words each, and current: 1.',
   'Then, as each step starts, send only current (its number, counting from 1) in the same message as that step\'s first tool call, never in a message of its own.',
+  'For background work, plan separate launch and result-check steps, put independent work between them, and start the check only when the result is available.',
   'The band finishes the task when your turn ends on its last step: send nothing to close it. Send done: true only when the work is done and the turn goes on with other tool calls.',
   'Send steps again only when the plan changes. Main conversation only, never from a subagent.',
 ].join(' ')

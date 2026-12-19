@@ -245,6 +245,8 @@ describe('focus progress', () => {
     expect(FOCUS_TOOL_DESCRIPTION).toContain('same message')
     expect(FOCUS_TOOL_DESCRIPTION).toContain('done: true')
     expect(FOCUS_TOOL_DESCRIPTION).toContain('never from a subagent')
+    // Background work is two steps, so the step numbers can go on while it runs.
+    expect(FOCUS_TOOL_DESCRIPTION).toContain('separate launch and result-check steps')
   })
 
   test('a post is checked: steps trimmed and bounded, a step number from 1, done; nothing to apply is null', async () => {

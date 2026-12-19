@@ -5,6 +5,14 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-18
+
+### Changed
+
+- **Focus.** The `focus_progress` description asks for background work as two steps, the launch and
+  the check of its result, with independent work between them. As a single step it held the band
+  and its percent until the background work ended, since every step before the current one is done.
+
 ## [1.1.0] - 2026-12-16
 
 ### Added
@@ -55,6 +63,7 @@ the English coach, now a plugin of its own, so the coach and this deck install a
   `~/.claude/themes/cc-focusdeck.json`, `~/.claude/cc-focusdeck/themes/`, the Windows Terminal scheme
   `cc-focusdeck`). Settings kept by cc-esol 1.x do not carry over.
 
-[Unreleased]: https://github.com/rapha-rodrigues/cc-focusdeck/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/rapha-rodrigues/cc-focusdeck/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/rapha-rodrigues/cc-focusdeck/releases/tag/v1.1.1
 [1.1.0]: https://github.com/rapha-rodrigues/cc-focusdeck/releases/tag/v1.1.0
 [1.0.0]: https://github.com/rapha-rodrigues/cc-focusdeck/releases/tag/v1.0.0
